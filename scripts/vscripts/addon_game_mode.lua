@@ -2,24 +2,30 @@ if CAddonTemplateGameMode == nil then
     CAddonTemplateGameMode = class({})
 end
 
--- Tabela de Bosses: [minuto] = "nome_da_unidade"
+-- Tabela de Bosses
 local wave_bosses = {
-    [1] = "npc_dota_roshan",    -- Boss do minuto 1
-    [2] = "npc_dota_roshan",   -- Boss do minuto 2 (exemplo)
-    [3] = "npc_dota_roshan",              -- Boss do minuto 3 (exemplo)
-    -- Adicione quantos quiser aqui...
+    [1] = {"npc_dota_neutral_golem_melee_wave4"},
+    [2] = {"npc_dota_neutral_summuner_range_wave5"},
+    [3] = {"npc_dota_neutral_creep_melee_wave8"},
+    [4] = {"npc_dota_neutral_satyr_range_wave9"},
+    [5] = {"npc_dota_neutral_golem_melee_wave12"},
+    [6] = {"npc_dota_neutral_ghost_range_wave13"},
+    [7] = {"npc_dota_neutral_centaur_melee_wave16"},
+    [8] = {"npc_dota_neutral_frog_range_wave17"},
+    [9] = {"npc_dota_neutral_furbolg_melee_wave22"},
+    [10] = {"npc_dota_neutral_dragonspawn_range_wave23"},
+    [11] = {"npc_dota_neutral_satyr_melee_wave24"},
+    [12] = {"npc_dota_neutral_spawn_range_wave25"},
+    [13] = {"npc_dota_neutral_ogre_melee_wave26"},
+    [14] = {"npc_dota_neutral_lizard_range_wave27"},
+    [15] = {"npc_dota_neutral_vulture_melee_wave28"},
 }
 
--- Configurações de escalonamento dos creeps comuns
-local CREEP_UPGRADE_INTERVAL = 10 -- A cada 5 minutos (300 segundos)
-local HP_BONUS_PER_UPGRADE = 100    -- Ganha +50 de vida a cada 5 min
-local DMG_BONUS_PER_UPGRADE = 50    -- Ganha +5 de dano a cada 5 min
-
-function CAddonTemplateGameMode:CreateSimpleTimer(delay, callback)
-    GameRules:GetGameModeEntity():SetContextThink(DoUniqueString("timer"), function()
-        return callback()
-    end, delay)
-end
+-- Configurações de Upgrade
+local CREEP_UPGRADE_INTERVAL = 300
+local HP_BONUS_PER_UPGRADE = 250
+local DMG_BONUS_PER_UPGRADE = 50
+local ARMOR_BONUS_PER_UPGRADE = 10
 
 function Activate()
     GameRules.AddonTemplate = CAddonTemplateGameMode()
@@ -33,176 +39,129 @@ function CAddonTemplateGameMode:InitGameMode()
     GameRules:SetCustomGameTeamMaxPlayers(DOTA_TEAM_BADGUYS, 0)
     GameRules:SetHeroSelectionTime(30)
     GameRules:SetPreGameTime(30)
-    GameRules:SetStrategyTime(10)
-    GameRules:SetShowcaseTime(0)
-    GameRules:SetTimeOfDay(0.25)
+    
+    self.bossWaveCount = 0
 
-    gameMode:SetUnseenFogOfWarEnabled(false) 
+    -- 1. Timer de Gold (1 gold por segundo)
+    gameMode:SetContextThink("GoldTimer", function()
+        if GameRules:State_Get() == DOTA_GAMERULES_STATE_GAME_IN_PROGRESS then
+            for i = 0, DOTA_MAX_TEAM_PLAYERS - 1 do
+                if PlayerResource:IsValidPlayerID(i) then
+                    PlayerResource:ModifyGold(i, 1, true, DOTA_ModifyGold_GameTick)
+                end
+            end
+        end
+        return 1.0 
+    end, 1)
 
-    -- TIMER 1: Waves normais de 30 em 30 segundos
+    -- 2. Timer de Waves Comuns (A cada 30s)
     gameMode:SetContextThink("DireSpawnerTimer", function()
-        local state = GameRules:State_Get()
-        local nDOTATime = GameRules:GetDOTATime(false, false)
-
-        if state == DOTA_GAMERULES_STATE_GAME_IN_PROGRESS and nDOTATime >= 0 then 
+        if GameRules:State_Get() == DOTA_GAMERULES_STATE_GAME_IN_PROGRESS then 
             self:SpawnDireCustomWaves()
             return 30.0 
         end
         return 1.0 
     end, 1)
 
-    -- TIMER 2: Bosses de 1 em 1 minuto
+    -- 3. Timer de Bosses (A cada 120s / 2 minutos)
     gameMode:SetContextThink("DireBossTimer", function()
-        local state = GameRules:State_Get()
-        local nDOTATime = GameRules:GetDOTATime(false, false)
-
-        if state == DOTA_GAMERULES_STATE_GAME_IN_PROGRESS and nDOTATime >= 60 then 
-            local currentMinute = math.floor(nDOTATime / 60)
-            self:SpawnBossWave(currentMinute)
-            return 60.0 -- Roda novamente no próximo minuto cheio
+        if GameRules:State_Get() >= DOTA_GAMERULES_STATE_PRE_GAME then 
+            local nDOTATime = GameRules:GetDOTATime(false, false)
+            
+            if nDOTATime >= 120 then
+                self.bossWaveCount = self.bossWaveCount + 1
+                self:SpawnBossWave(self.bossWaveCount)
+                return 120.0 
+            end
         end
         return 1.0 
     end, 1)
 end
 
-function CAddonTemplateGameMode:SetupCustomAI(unit, goalEntity)
-    if not unit then return end
+function CAddonTemplateGameMode:ApplyUpgrades(unit)
+    if not unit or unit:IsNull() then return end
+    local nDOTATime = GameRules:GetDOTATime(false, false)
+    local upgrades = math.floor(nDOTATime / CREEP_UPGRADE_INTERVAL)
     
-    local unitName = unit:GetUnitName()
-    
-    -- 1. Verifica se esta unidade consta na nossa tabela de Bosses
-    local isBoss = false
-    if wave_bosses then
-        for _, name in pairs(wave_bosses) do
-            if unitName == name then
-                isBoss = true
-                break
-            end
-        end
-    end
-
-    -- 2. Só aplica o buff se for do time DIRE (Bad Guys) E NÃO for um Boss
-    if unit:GetTeamNumber() == DOTA_TEAM_BADGUYS and not isBoss then
-        local nDOTATime = GameRules:GetDOTATime(false, false)
+    if upgrades > 0 then
+        local extraHP = HP_BONUS_PER_UPGRADE * upgrades
+        unit:SetBaseMaxHealth(unit:GetMaxHealth() + extraHP)
+        unit:SetMaxHealth(unit:GetMaxHealth() + extraHP)
+        unit:SetHealth(unit:GetMaxHealth())
         
-        if nDOTATime > 0 then
-            -- Calcula quantos intervalos (Ex: 10s ou 60s) se passaram
-            local upgrades = math.floor(nDOTATime / CREEP_UPGRADE_INTERVAL)
-            
-            if upgrades > 0 then
-                -- Aplica Vida
-                local extraHP = HP_BONUS_PER_UPGRADE * upgrades
-                local newHP = unit:GetMaxHealth() + extraHP
-                unit:SetBaseMaxHealth(newHP)
-                unit:SetMaxHealth(newHP)
-                unit:SetHealth(newHP)
-
-                -- Aplica Dano
-                local extraDmg = DMG_BONUS_PER_UPGRADE * upgrades
-                unit:SetBaseDamageMin(unit:GetBaseDamageMin() + extraDmg)
-                unit:SetBaseDamageMax(unit:GetBaseDamageMax() + extraDmg)
-                
-                print(">>> CREEP DIRE UPADO! Nivel: " .. upgrades .. " | Nome: " .. unitName)
-            end
-        end
-    elseif isBoss then
-        print(">>> BOSS NASCEU: " .. unitName .. " (Buffs automaticos ignorados)")
+        local extraDmg = DMG_BONUS_PER_UPGRADE * upgrades
+        unit:SetBaseDamageMin(unit:GetBaseDamageMin() + extraDmg)
+        unit:SetBaseDamageMax(unit:GetBaseDamageMax() + extraDmg)
+        unit:SetPhysicalArmorBaseValue(unit:GetPhysicalArmorBaseValue() + (ARMOR_BONUS_PER_UPGRADE * upgrades))
     end
-
-    -- 3. Configurações de IA (Caminho e Comportamento)
-    unit:SetInitialGoalEntity(goalEntity)
-    unit:SetMustReachEachGoalEntity(true)
-    
-    unit:SetContextThink("AI_"..unit:entindex(), function()
-        if not unit:IsAlive() or unit:IsNull() then return nil end
-
-        -- Se estiver parado, força o movimento
-        if unit:IsIdle() then
-            unit:MoveToPositionAggressive(goalEntity:GetAbsOrigin())
-        end
-
-        -- Busca inimigos no raio de 800
-        local enemies = FindUnitsInRadius(
-            unit:GetTeamNumber(),
-            unit:GetAbsOrigin(),
-            nil,
-            800,
-            DOTA_UNIT_TARGET_TEAM_ENEMY,
-            DOTA_UNIT_TARGET_HERO + DOTA_UNIT_TARGET_BASIC + DOTA_UNIT_TARGET_BUILDING,
-            DOTA_UNIT_TARGET_FLAG_NONE,
-            FIND_CLOSEST,
-            false
-        )
-
-        if #enemies > 0 then
-            unit:MoveToTargetToAttack(enemies[1])
-        else
-            -- Se não houver ninguém, continua marchando para o próximo waypoint
-            unit:MoveToPositionAggressive(goalEntity:GetAbsOrigin())
-        end
-
-        return 1.5 
-    end, 0.5)
 end
 
--- Spawn de Waves Normais
 function CAddonTemplateGameMode:SpawnDireCustomWaves()
     local lanes = {
-        {spawner = "spawner_dire_top", waypoint = "path_dire_top_1"},
-        {spawner = "spawner_dire_mid", waypoint = "path_dire_mid_1"},
-        {spawner = "spawner_dire_bot", waypoint = "path_dire_bot_1"}
+        {s = "spawner_dire_top", w = "path_dire_top_1"},
+        {s = "spawner_dire_mid", w = "path_dire_mid_1"},
+        {s = "spawner_dire_bot", w = "path_dire_bot_1"}
     }
 
     for _, lane in pairs(lanes) do
-        local spawnPoint = Entities:FindByName(nil, lane.spawner)
-        local waypoint = Entities:FindByName(nil, lane.waypoint)
+        local sp = Entities:FindByName(nil, lane.s)
+        local wp = Entities:FindByName(nil, lane.w)
 
-        if spawnPoint and waypoint then
-            local origin = spawnPoint:GetAbsOrigin()
-            
-            for i = 1, 3 do 
-                local unit = CreateUnitByName("npc_dota_creep_badguys_melee", origin + RandomVector(RandomFloat(50, 150)), true, nil, nil, DOTA_TEAM_BADGUYS)
-                self:SetupCustomAI(unit, waypoint)
+        if sp and wp then
+            for i = 1, 4 do
+                local name = (i == 4) and "npc_dota_creep_badguys_ranged" or "npc_dota_creep_badguys_melee"
+                local unit = CreateUnitByName(name, sp:GetAbsOrigin() + RandomVector(100), true, nil, nil, DOTA_TEAM_BADGUYS)
+                if unit then
+                    self:ApplyUpgrades(unit)
+                    unit:SetInitialGoalEntity(wp)
+                end
             end
-            
-            local ranged = CreateUnitByName("npc_dota_creep_badguys_ranged", origin + RandomVector(RandomFloat(50, 150)), true, nil, nil, DOTA_TEAM_BADGUYS)
-            self:SetupCustomAI(ranged, waypoint)
         end
     end
 end
 
--- Spawn de Bosses (1 em 1 minuto)
-function CAddonTemplateGameMode:SpawnBossWave(minute)
-    local bossName = wave_bosses[minute]
-    if not bossName then return end
+function CAddonTemplateGameMode:SpawnBossWave(waveIndex)
+    local bossesInThisWave = wave_bosses[waveIndex]
+    if not bossesInThisWave then return end
 
-    local lanes = {
-        {spawner = "spawner_dire_top", waypoint = "path_dire_top_1"},
-        {spawner = "spawner_dire_mid", waypoint = "path_dire_mid_1"},
-        {spawner = "spawner_dire_bot", waypoint = "path_dire_bot_1"}
-    }
+    local sp = Entities:FindByName(nil, "spawner_dire_mid")
+    local wp = Entities:FindByName(nil, "path_dire_mid_1")
 
-    for _, lane in pairs(lanes) do
-        local spawnPoint = Entities:FindByName(nil, lane.spawner)
-        local waypoint = Entities:FindByName(nil, lane.waypoint)
+    if sp and wp then
+        -- Mensagem no chat para debug
+        GameRules:SendCustomMessage("BOSS WAVE " .. waveIndex .. " NASCEU!", 0, 0)
 
-        if spawnPoint and waypoint then
-            local unit = CreateUnitByName(bossName, spawnPoint:GetAbsOrigin() + RandomVector(100), true, nil, nil, DOTA_TEAM_BADGUYS)
+        for _, bossName in pairs(bossesInThisWave) do
+            local unit = CreateUnitByName(bossName, sp:GetAbsOrigin() + RandomVector(150), true, nil, nil, DOTA_TEAM_BADGUYS)
             if unit then
-                unit:SetModelScale(1.5) -- Deixa o boss maior
-                self:SetupCustomAI(unit, waypoint)
+                -- O seu loop de skills (Mantido original)
+                local skills = {"tidehunter_kraken_shell", "axe_counter_helix", "antimage_mana_break", "roshan_bash", "troll_warlord_fervor", "juggernaut_blade_dance", "dawnbreaker_luminosity", "spirit_breaker_greater_bash", "sniper_headshot", "slardar_bash", "faceless_void_time_lock", "shredder_reactive_armor", "dragon_knight_dragon_blood", "spectre_dispersion", "skeleton_king_mortal_strike", "sven_great_cleave", "abyssal_underlord_atrophy_aura", "chaos_knight_chaos_strike", "phantom_assassin_immaterial", "legion_commander_moment_of_courage", "elder_titan_natural_order", "venomancer_poison_sting", "medusa_mana_shield", "alchemist_corrosive_weaponry", "riki_backstab", "bristleback_bristleback", "enchantress_untouchable", "pangolier_lucky_shot", "skeleton_king_spectral_blade", "necrolyte_heartstopper_aura", "nevermore_dark_lord", "bloodseeker_thirst", "broodmother_incapacitating_bite", "life_stealer_feast", "naga_siren_rip_tide", "phantom_assassin_coup_de_grace", "ursa_fury_swipes"}
+
+                for _, sName in pairs(skills) do
+                    local ab = unit:FindAbilityByName(sName)
+                    if ab then
+                        local level = 4
+                        if sName == "roshan_bash" or sName == "medusa_mana_shield" then level = 1 end
+                        if sName == "riki_backstab" or sName == "enchantress_untouchable" or sName == "phantom_assassin_coup_de_grace" then level = 3 end
+                        ab:SetLevel(level)
+                    end
+                end
+                
+                unit:SetInitialGoalEntity(wp)
+            else
+                -- Isso vai aparecer no console se o nome estiver errado no seu .txt
+                print("ERRO: Nao foi possivel criar a unidade " .. bossName)
             end
         end
     end
 end
 
 function Precache(context)
-    -- Creeps
     PrecacheUnitByNameFull("npc_dota_creep_badguys_melee", context)
     PrecacheUnitByNameFull("npc_dota_creep_badguys_ranged", context)
-    
-    -- Bosses (Precachear a tabela inteira)
-    for _, name in pairs(wave_bosses) do
-        PrecacheUnitByNameFull(name, context)
+    for i, bossTable in pairs(wave_bosses) do
+        for _, name in pairs(bossTable) do
+            PrecacheUnitByNameFull(name, context)
+        end
     end
 end
